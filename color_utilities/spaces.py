@@ -63,6 +63,83 @@ def hsv_to_srgb(h: np.ndarray, s: np.ndarray, v: np.ndarray) -> np.ndarray:
     return np.stack([r, g, b], axis=-1)
 
 
+def srgb_to_linear_srgb(rgb: np.ndarray) -> np.ndarray:
+    """Apply inverse sRGB gamma correction to get linear RGB values.
+
+    Args:
+        rgb: sRGB values, shape (..., 3), in [0, 1].
+
+    Returns:
+        Linear RGB values in the same shape.
+    """
+    rgb = np.asarray(rgb, dtype=float)
+    return np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+
+
+def srgb_to_hsv(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Convert sRGB to HSV.
+
+    Args:
+        rgb: sRGB values, shape (..., 3), in [0, 1].
+
+    Returns:
+        h: Hue in [0, 360).
+        s: Saturation in [0, 1].
+        v: Value in [0, 1].
+    """
+    rgb = np.asarray(rgb, dtype=float)
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+
+    maxc = np.maximum(np.maximum(r, g), b)
+    minc = np.minimum(np.minimum(r, g), b)
+    delta = maxc - minc
+
+    v = maxc
+    s = np.where(maxc > 0, delta / maxc, 0.0)
+
+    h = np.zeros_like(r)
+    nz = delta > 0
+    h = np.where(nz & (maxc == r), (g - b) / delta % 6, h)
+    h = np.where(nz & (maxc == g), (b - r) / delta + 2.0, h)
+    h = np.where(nz & (maxc == b), (r - g) / delta + 4.0, h)
+    h = h * 60.0
+
+    return h, s, v
+
+
+def linear_srgb_to_oklab(
+    rgb: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Convert linear sRGB to Oklab.
+
+    Reference: https://bottosson.github.io/posts/oklab/
+
+    Args:
+        rgb: Linear sRGB values, shape (..., 3).
+
+    Returns:
+        L: Lightness in [0, 1].
+        a: Green–red axis.
+        b: Blue–yellow axis.
+    """
+    rgb = np.asarray(rgb, dtype=float)
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+
+    l = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b
+    m = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b
+    s = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b
+
+    l_ = np.cbrt(l)
+    m_ = np.cbrt(m)
+    s_ = np.cbrt(s)
+
+    L     = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_
+    a_out = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_
+    b_out = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_
+
+    return L, a_out, b_out
+
+
 def oklab_to_linear_srgb(L: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Convert Oklab to linear sRGB.
 

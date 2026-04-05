@@ -65,8 +65,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--count",
         type=int,
-        default=5000,
-        help="[random] Number of points to sample (default: 5000)",
+        default=20000,
+        help="[random] Number of points to sample (default: 20000)",
     )
     p.add_argument(
         "--seed",

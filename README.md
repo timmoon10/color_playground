@@ -26,7 +26,7 @@ Color spaces of interest:
       animating a bunch of spheres along a 3D grid and letting the
       user use wasd controls to navigate around. Only representable
       colors are to be included in the visualization.
-- [ ] `scripts/show_color_scheme.py`: Visualize where a color scheme's
+- [x] `scripts/show_color_scheme.py`: Visualize where a color scheme's
       colors live within a color space. This can use the same
       machinery as the color space visualization. Start off with a few
       famous color schemes, and more can be added as needed.

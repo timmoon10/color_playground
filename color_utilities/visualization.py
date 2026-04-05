@@ -10,8 +10,11 @@ from .spaces import (
     OKLCH_C_MAX,
     hsv_to_srgb,
     in_srgb_gamut,
+    linear_srgb_to_oklab,
     linear_srgb_to_srgb,
     oklab_to_linear_srgb,
+    srgb_to_hsv,
+    srgb_to_linear_srgb,
     to_srgb_uint8,
 )
 
@@ -206,6 +209,57 @@ def sample_color_space_points(
 
 
 # ---------------------------------------------------------------------------
+# Scheme point projector
+# ---------------------------------------------------------------------------
+
+def hex_colors_to_space_points(
+    hexes: list[str],
+    space: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Convert hex color strings to 3D positions in a color space.
+
+    Positions use the same coordinate convention as build_color_space_points
+    so that scheme points can be overlaid directly on the color space cloud.
+
+    Args:
+        hexes: List of hex color strings, e.g. ['#ff0000', '#00ff00'].
+        space: One of "srgb", "linear-srgb", "hsv", "oklab", "oklch".
+
+    Returns:
+        positions: (N, 3) float array of 3D display coordinates.
+        colors: (N, 3) uint8 sRGB display colors (the original hex values).
+    """
+    rgb_01 = np.array(
+        [[int(h.lstrip("#")[0:2], 16), int(h.lstrip("#")[2:4], 16), int(h.lstrip("#")[4:6], 16)]
+         for h in hexes],
+        dtype=float,
+    ) / 255.0
+    colors = to_srgb_uint8(rgb_01)
+
+    match space:
+        case "srgb":
+            return rgb_01 - 0.5, colors
+
+        case "linear-srgb":
+            return srgb_to_linear_srgb(rgb_01) - 0.5, colors
+
+        case "hsv":
+            h_deg, s, v = srgb_to_hsv(rgb_01)
+            h_rad = np.radians(h_deg)
+            return np.stack([s * np.cos(h_rad), s * np.sin(h_rad), v - 0.5], axis=-1), colors
+
+        case "oklab" | "oklch":
+            L, a, b = linear_srgb_to_oklab(srgb_to_linear_srgb(rgb_01))
+            return np.stack([a, b, L - 0.5], axis=-1), colors
+
+        case _:
+            raise ValueError(
+                f"Unknown color space: {space!r}. "
+                "Choose from: srgb, linear-srgb, hsv, oklab, oklch"
+            )
+
+
+# ---------------------------------------------------------------------------
 # Viewer
 # ---------------------------------------------------------------------------
 
@@ -217,6 +271,9 @@ def run_point_cloud_viewer(
     point_size: int = 3,
     axis_labels: tuple[str, str, str] = ("x", "y", "z"),
     window_size: tuple[int, int] = (900, 700),
+    overlay_positions: np.ndarray | None = None,
+    overlay_colors: np.ndarray | None = None,
+    overlay_point_size: int = 8,
 ) -> None:
     """Run an interactive 3D point cloud viewer.
 
@@ -225,6 +282,9 @@ def run_point_cloud_viewer(
     Pitch (W/S and vertical drag) and roll (Q/E) rotate around the camera's
     current local X and Z axes, so they are always relative to the current
     view and free of gimbal lock.
+
+    When overlay_positions is provided, overlay points are drawn on top of the
+    main cloud at overlay_point_size with a black-then-white outline ring.
 
     Controls:
         Left-drag      Yaw + pitch
@@ -241,6 +301,9 @@ def run_point_cloud_viewer(
         point_size: Radius of each rendered point in pixels.
         axis_labels: (x, y, z) labels shown at each axis tip.
         window_size: (width, height) in pixels.
+        overlay_positions: (M, 3) float array of overlay point positions.
+        overlay_colors: (M, 3) uint8 sRGB colors for overlay points.
+        overlay_point_size: Radius of each overlay point in pixels.
     """
     import pygame  # imported here to keep pygame an optional dependency
 
@@ -252,6 +315,8 @@ def run_point_cloud_viewer(
 
     W, H = window_size
     cx, cy = W // 2, H // 2
+
+    has_overlay = overlay_positions is not None and overlay_colors is not None
 
     # Rotation matrix: rows are camera right, up, forward in world space.
     # Initialised to match the old azimuth=π/6, elevation=π/8 starting view.
@@ -322,7 +387,7 @@ def run_point_cloud_viewer(
             pygame.draw.line(screen, color, (ox, oy), (ex, ey), 2)
             screen.blit(font.render(label, True, color), (ex + 4, ey - 7))
 
-        # Points (back to front — painter's algorithm)
+        # Background points (back to front — painter's algorithm)
         px, py, pz = project(positions)
         order = np.argsort(-pz)
         xs = np.round(px[order]).astype(np.int32).tolist()
@@ -331,6 +396,19 @@ def run_point_cloud_viewer(
         for i in range(len(order)):
             if 0 <= xs[i] < W and 0 <= ys[i] < H:
                 pygame.draw.circle(screen, cs[i], (xs[i], ys[i]), point_size)
+
+        # Overlay points — always drawn on top, with a black+white outline ring.
+        if has_overlay:
+            opx, opy, opz = project(overlay_positions)
+            oorder = np.argsort(-opz)
+            oxs = np.round(opx[oorder]).astype(np.int32).tolist()
+            oys = np.round(opy[oorder]).astype(np.int32).tolist()
+            ocs = overlay_colors[oorder].tolist()
+            for i in range(len(oorder)):
+                if 0 <= oxs[i] < W and 0 <= oys[i] < H:
+                    pygame.draw.circle(screen, (0, 0, 0),       (oxs[i], oys[i]), overlay_point_size + 3)
+                    pygame.draw.circle(screen, (255, 255, 255), (oxs[i], oys[i]), overlay_point_size + 1)
+                    pygame.draw.circle(screen, ocs[i],          (oxs[i], oys[i]), overlay_point_size)
 
         # HUD
         screen.blit(
