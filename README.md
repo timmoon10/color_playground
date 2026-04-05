@@ -21,7 +21,7 @@ Color spaces of interest:
 - [x] `color_utilities`: Create a local Python module that holds
       utilities. These should be designed to be general so that they
       can be used in multiple scripts if needed.
-- [ ] `scripts/show_color_space.py`: Visualize a color space within a
+- [x] `scripts/show_color_space.py`: Visualize a color space within a
       3D space. I'm not sure the best approach, but I propose
       animating a bunch of spheres along a 3D grid and letting the
       user use wasd controls to navigate around. Only representable

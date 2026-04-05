@@ -1,6 +1,21 @@
-"""Color space conversion functions."""
+"""Color space conversion functions and shared color utilities."""
 
 import numpy as np
+
+# Conservative bounding boxes / radii that fully contain the sRGB gamut.
+OKLAB_A_MAX = 0.5
+OKLAB_B_MAX = 0.5
+OKLCH_C_MAX = 0.5
+
+
+def to_srgb_uint8(rgb_01: np.ndarray) -> np.ndarray:
+    """Clip, round, and cast [0, 1] float sRGB values to uint8."""
+    return np.clip(np.round(rgb_01 * 255), 0, 255).astype(np.uint8)
+
+
+def in_srgb_gamut(rgb_lin: np.ndarray) -> np.ndarray:
+    """Boolean mask: True where all three linear sRGB channels are in [0, 1]."""
+    return np.all((rgb_lin >= 0.0) & (rgb_lin <= 1.0), axis=-1)
 
 
 def linear_srgb_to_srgb(rgb: np.ndarray) -> np.ndarray:
