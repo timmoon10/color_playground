@@ -1,4 +1,4 @@
-"""3D point cloud viewer and color space grid builders."""
+"""3D point cloud viewer and color space grid/sample builders."""
 
 from __future__ import annotations
 
@@ -21,6 +21,34 @@ _BG_COLOR = (15, 15, 15)
 _AXIS_COLORS = [(220, 80, 80), (80, 220, 80), (80, 120, 220)]  # X, Y, Z
 
 
+# ---------------------------------------------------------------------------
+# Rotation helpers
+# ---------------------------------------------------------------------------
+
+def _Ry(angle: float) -> np.ndarray:
+    """Rotation matrix around the world Y axis."""
+    c, s = np.cos(angle), np.sin(angle)
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+
+
+def _rot_around(axis: np.ndarray, angle: float) -> np.ndarray:
+    """Rotation matrix for `angle` radians around `axis` (Rodrigues' formula)."""
+    axis = np.asarray(axis, dtype=float)
+    axis = axis / np.linalg.norm(axis)
+    c, s = np.cos(angle), np.sin(angle)
+    t = 1.0 - c
+    x, y, z = axis
+    return np.array([
+        [t*x*x + c,   t*x*y - s*z, t*x*z + s*y],
+        [t*x*y + s*z, t*y*y + c,   t*y*z - s*x],
+        [t*x*z - s*y, t*y*z + s*x, t*z*z + c  ],
+    ])
+
+
+# ---------------------------------------------------------------------------
+# Point generators
+# ---------------------------------------------------------------------------
+
 def build_color_space_points(
     space: str,
     resolution: int = 20,
@@ -33,7 +61,7 @@ def build_color_space_points(
     For HSV and Oklch, positions are expressed in Cartesian coordinates
     derived from the cylindrical parameterization:
       HSV:   x = S·cos(H),  y = S·sin(H),  z = V − 0.5
-      Oklch: x = C·cos(h),  y = C·sin(h),  z = L − 0.5   (same as Oklab)
+      Oklch: x = C·cos(h),  y = C·sin(h),  z = L − 0.5   (same layout as Oklab)
 
     Args:
         space: One of "srgb", "linear-srgb", "hsv", "oklab", "oklch".
@@ -99,6 +127,88 @@ def build_color_space_points(
             )
 
 
+def sample_color_space_points(
+    space: str,
+    n: int,
+    rng: np.random.Generator | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Sample n uniform-random points from a color space for visualization.
+
+    Uses the same cylindrical corrections as sample_colors: S = sqrt(u) for
+    HSV, C = C_max·sqrt(u) for Oklch. Out-of-gamut points are rejected.
+
+    Args:
+        space: One of "srgb", "linear-srgb", "hsv", "oklab", "oklch".
+        n: Number of points to return.
+        rng: NumPy random generator; created fresh if not provided.
+
+    Returns:
+        positions: (N, 3) float array of 3D display coordinates.
+        colors: (N, 3) uint8 sRGB display colors.
+    """
+    if rng is None:
+        rng = np.random.default_rng()
+
+    match space:
+        case "srgb":
+            rgb = rng.uniform(0.0, 1.0, (n, 3))
+            return rgb - 0.5, to_srgb_uint8(rgb)
+
+        case "linear-srgb":
+            rgb_lin = rng.uniform(0.0, 1.0, (n, 3))
+            return rgb_lin - 0.5, to_srgb_uint8(linear_srgb_to_srgb(rgb_lin))
+
+        case "hsv":
+            h = rng.uniform(0.0, 2.0 * np.pi, n)
+            s = np.sqrt(rng.uniform(0.0, 1.0, n))
+            v = rng.uniform(0.0, 1.0, n)
+            return (
+                np.stack([s * np.cos(h), s * np.sin(h), v - 0.5], axis=-1),
+                to_srgb_uint8(hsv_to_srgb(np.degrees(h), s, v)),
+            )
+
+        case "oklab":
+            pos_chunks, col_chunks = [], []
+            remaining = n
+            while remaining > 0:
+                batch = max(remaining * 8, 512)
+                L = rng.uniform(0.0, 1.0, batch)
+                a = rng.uniform(-OKLAB_A_MAX, OKLAB_A_MAX, batch)
+                b = rng.uniform(-OKLAB_B_MAX, OKLAB_B_MAX, batch)
+                rgb_lin = oklab_to_linear_srgb(L, a, b)
+                idx = np.where(in_srgb_gamut(rgb_lin))[0][:remaining]
+                pos_chunks.append(np.stack([a[idx], b[idx], L[idx] - 0.5], axis=-1))
+                col_chunks.append(to_srgb_uint8(linear_srgb_to_srgb(rgb_lin[idx])))
+                remaining -= len(idx)
+            return np.concatenate(pos_chunks)[:n], np.concatenate(col_chunks)[:n]
+
+        case "oklch":
+            pos_chunks, col_chunks = [], []
+            remaining = n
+            while remaining > 0:
+                batch = max(remaining * 8, 512)
+                L = rng.uniform(0.0, 1.0, batch)
+                C = OKLCH_C_MAX * np.sqrt(rng.uniform(0.0, 1.0, batch))
+                h = rng.uniform(0.0, 2.0 * np.pi, batch)
+                a, b = C * np.cos(h), C * np.sin(h)
+                rgb_lin = oklab_to_linear_srgb(L, a, b)
+                idx = np.where(in_srgb_gamut(rgb_lin))[0][:remaining]
+                pos_chunks.append(np.stack([a[idx], b[idx], L[idx] - 0.5], axis=-1))
+                col_chunks.append(to_srgb_uint8(linear_srgb_to_srgb(rgb_lin[idx])))
+                remaining -= len(idx)
+            return np.concatenate(pos_chunks)[:n], np.concatenate(col_chunks)[:n]
+
+        case _:
+            raise ValueError(
+                f"Unknown color space: {space!r}. "
+                "Choose from: srgb, linear-srgb, hsv, oklab, oklch"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Viewer
+# ---------------------------------------------------------------------------
+
 def run_point_cloud_viewer(
     positions: np.ndarray,
     colors: np.ndarray,
@@ -110,12 +220,19 @@ def run_point_cloud_viewer(
 ) -> None:
     """Run an interactive 3D point cloud viewer.
 
+    Camera orientation is tracked as a 3×3 rotation matrix. Yaw (A/D and
+    horizontal drag) rotates around world Y, keeping the horizon stable.
+    Pitch (W/S and vertical drag) and roll (Q/E) rotate around the camera's
+    current local X and Z axes, so they are always relative to the current
+    view and free of gimbal lock.
+
     Controls:
-        Left-drag      Orbit
+        Left-drag      Yaw + pitch
         Scroll wheel   Zoom
-        W / S          Orbit up / down
-        A / D          Orbit left / right
-        Q / Escape     Quit
+        A / D          Yaw left / right
+        W / S          Pitch up / down
+        Q / E          Roll left / right
+        Escape         Quit
 
     Args:
         positions: (N, 3) float array of 3D point positions.
@@ -136,14 +253,15 @@ def run_point_cloud_viewer(
     W, H = window_size
     cx, cy = W // 2, H // 2
 
-    azimuth = np.pi / 6      # initial horizontal angle
-    elevation = np.pi / 8    # initial vertical angle
+    # Rotation matrix: rows are camera right, up, forward in world space.
+    # Initialised to match the old azimuth=π/6, elevation=π/8 starting view.
+    R: np.ndarray = _rot_around([1.0, 0.0, 0.0], np.pi / 8) @ _Ry(np.pi / 6)
     zoom = min(W, H) * 1.5
 
     mouse_down = False
     last_mouse = (0, 0)
 
-    # Axis geometry: row 0 = origin, rows 1-3 = axis tips
+    # Axis geometry: row 0 = origin, rows 1–3 = axis tips
     axis_pts = np.array([
         [0.0, 0.0, 0.0],
         [_AXIS_LENGTH, 0.0, 0.0],
@@ -152,12 +270,7 @@ def run_point_cloud_viewer(
     ])
 
     def project(pts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Rotate pts and project to screen space. Returns (x, y, z_depth)."""
-        ca, sa = np.cos(azimuth), np.sin(azimuth)
-        ce, se = np.cos(elevation), np.sin(elevation)
-        Ry = np.array([[ca, 0.0, sa], [0.0, 1.0, 0.0], [-sa, 0.0, ca]])
-        Rx = np.array([[1.0, 0.0, 0.0], [0.0, ce, -se], [0.0, se, ce]])
-        rot = pts @ (Rx @ Ry).T
+        rot = pts @ R.T
         z_depth = rot[:, 2] + _CAM_DISTANCE
         x_screen = rot[:, 0] / z_depth * zoom + cx
         y_screen = -rot[:, 1] / z_depth * zoom + cy
@@ -170,7 +283,7 @@ def run_point_cloud_viewer(
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
-            elif event.type == pygame.KEYDOWN and event.key in (pygame.K_q, pygame.K_ESCAPE):
+            elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
                 running = False
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 if event.button == 1:
@@ -186,24 +299,22 @@ def run_point_cloud_viewer(
             elif event.type == pygame.MOUSEMOTION and mouse_down:
                 dx = event.pos[0] - last_mouse[0]
                 dy = event.pos[1] - last_mouse[1]
-                azimuth -= dx * 0.005
-                elevation = float(np.clip(
-                    elevation + dy * 0.005, -np.pi / 2 + 0.01, np.pi / 2 - 0.01
-                ))
+                R = _Ry(-dx * 0.005) @ R                            # yaw around world Y
+                R = _rot_around([1.0, 0.0, 0.0], dy * 0.005) @ R   # pitch around camera X
                 last_mouse = event.pos
 
         speed = 1.2 * dt
         keys = pygame.key.get_pressed()
-        if keys[pygame.K_a]: azimuth += speed
-        if keys[pygame.K_d]: azimuth -= speed
-        if keys[pygame.K_w]:
-            elevation = float(np.clip(elevation + speed, -np.pi / 2 + 0.01, np.pi / 2 - 0.01))
-        if keys[pygame.K_s]:
-            elevation = float(np.clip(elevation - speed, -np.pi / 2 + 0.01, np.pi / 2 - 0.01))
+        if keys[pygame.K_a]: R = _Ry(speed) @ R
+        if keys[pygame.K_d]: R = _Ry(-speed) @ R
+        if keys[pygame.K_w]: R = _rot_around([1.0, 0.0, 0.0], -speed) @ R
+        if keys[pygame.K_s]: R = _rot_around([1.0, 0.0, 0.0],  speed) @ R
+        if keys[pygame.K_q]: R = _rot_around([0.0, 0.0, 1.0], -speed) @ R
+        if keys[pygame.K_e]: R = _rot_around([0.0, 0.0, 1.0],  speed) @ R
 
         screen.fill(_BG_COLOR)
 
-        # Draw axes
+        # Axes
         ax, ay, _ = project(axis_pts)
         ox, oy = int(ax[0]), int(ay[0])
         for i, (label, color) in enumerate(zip(axis_labels, _AXIS_COLORS)):
@@ -211,7 +322,7 @@ def run_point_cloud_viewer(
             pygame.draw.line(screen, color, (ox, oy), (ex, ey), 2)
             screen.blit(font.render(label, True, color), (ex + 4, ey - 7))
 
-        # Draw points (back to front — painter's algorithm)
+        # Points (back to front — painter's algorithm)
         px, py, pz = project(positions)
         order = np.argsort(-pz)
         xs = np.round(px[order]).astype(np.int32).tolist()
@@ -225,7 +336,7 @@ def run_point_cloud_viewer(
         screen.blit(
             font.render(
                 f"{title}  |  {len(positions)} pts  "
-                f"|  drag/WASD: orbit  |  scroll: zoom  |  Q: quit",
+                f"|  drag/WASD: orbit  |  Q/E: roll  |  scroll: zoom  |  Esc: quit",
                 True, (140, 140, 140),
             ),
             (10, 10),
