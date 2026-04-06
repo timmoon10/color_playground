@@ -2,7 +2,7 @@
 """Visualize a color scheme's colors within a color space.
 
 Each scheme color is plotted at its position in the chosen color space.
-Optionally, the full color space is shown as a dimmed background cloud
+Optionally, the full color space is shown as a background cloud
 for spatial context — rotate to see how deeply embedded each color is.
 
 Examples:
@@ -22,20 +22,12 @@ import numpy as np
 
 from color_utilities.schemes import get_color_scheme, list_schemes
 from color_utilities.visualization import (
+    AXIS_LABELS,
+    SPACES,
     hex_colors_to_space_points,
     run_point_cloud_viewer,
     sample_color_space_points,
 )
-
-SPACES = ["srgb", "linear-srgb", "hsv", "oklab", "oklch"]
-
-AXIS_LABELS = {
-    "srgb":        ("R", "G", "B"),
-    "linear-srgb": ("R", "G", "B"),
-    "hsv":         ("S cos H", "S sin H", "V"),
-    "oklab":       ("a", "b", "L"),
-    "oklch":       ("a", "b", "L"),
-}
 
 
 def parse_args() -> argparse.Namespace:

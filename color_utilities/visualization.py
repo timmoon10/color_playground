@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 
 from .spaces import (
@@ -17,6 +19,20 @@ from .spaces import (
     srgb_to_linear_srgb,
     to_srgb_uint8,
 )
+
+# Supported color spaces, in canonical order.
+SPACES: list[str] = ["srgb", "linear-srgb", "hsv", "oklab", "oklch"]
+
+# Axis labels for the 3D viewer per color space.
+# HSV uses cylindrical layout: x = S·cos(H), y = S·sin(H), z = V.
+# Oklch projects to (a, b, L) identically to Oklab.
+AXIS_LABELS: dict[str, tuple[str, str, str]] = {
+    "srgb":        ("R", "G", "B"),
+    "linear-srgb": ("R", "G", "B"),
+    "hsv":         ("S cos H", "S sin H", "V"),
+    "oklab":       ("a", "b", "L"),
+    "oklch":       ("a", "b", "L"),
+}
 
 _AXIS_LENGTH = 0.65
 _CAM_DISTANCE = 3.0
@@ -171,41 +187,55 @@ def sample_color_space_points(
             )
 
         case "oklab":
-            pos_chunks, col_chunks = [], []
-            remaining = n
-            while remaining > 0:
-                batch = max(remaining * 8, 512)
-                L = rng.uniform(0.0, 1.0, batch)
-                a = rng.uniform(-OKLAB_A_MAX, OKLAB_A_MAX, batch)
-                b = rng.uniform(-OKLAB_B_MAX, OKLAB_B_MAX, batch)
-                rgb_lin = oklab_to_linear_srgb(L, a, b)
-                idx = np.where(in_srgb_gamut(rgb_lin))[0][:remaining]
-                pos_chunks.append(np.stack([a[idx], b[idx], L[idx] - 0.5], axis=-1))
-                col_chunks.append(to_srgb_uint8(linear_srgb_to_srgb(rgb_lin[idx])))
-                remaining -= len(idx)
-            return np.concatenate(pos_chunks)[:n], np.concatenate(col_chunks)[:n]
+            return _rejection_sample_lab_points(n, rng, _sample_lab_oklab)
 
         case "oklch":
-            pos_chunks, col_chunks = [], []
-            remaining = n
-            while remaining > 0:
-                batch = max(remaining * 8, 512)
-                L = rng.uniform(0.0, 1.0, batch)
-                C = OKLCH_C_MAX * np.sqrt(rng.uniform(0.0, 1.0, batch))
-                h = rng.uniform(0.0, 2.0 * np.pi, batch)
-                a, b = C * np.cos(h), C * np.sin(h)
-                rgb_lin = oklab_to_linear_srgb(L, a, b)
-                idx = np.where(in_srgb_gamut(rgb_lin))[0][:remaining]
-                pos_chunks.append(np.stack([a[idx], b[idx], L[idx] - 0.5], axis=-1))
-                col_chunks.append(to_srgb_uint8(linear_srgb_to_srgb(rgb_lin[idx])))
-                remaining -= len(idx)
-            return np.concatenate(pos_chunks)[:n], np.concatenate(col_chunks)[:n]
+            return _rejection_sample_lab_points(n, rng, _sample_lab_oklch)
 
         case _:
             raise ValueError(
                 f"Unknown color space: {space!r}. "
                 "Choose from: srgb, linear-srgb, hsv, oklab, oklch"
             )
+
+
+# ---------------------------------------------------------------------------
+# Shared Oklab rejection-sampling helpers
+# ---------------------------------------------------------------------------
+
+def _sample_lab_oklab(rng: np.random.Generator, batch: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    return (
+        rng.uniform(0.0, 1.0, batch),
+        rng.uniform(-OKLAB_A_MAX, OKLAB_A_MAX, batch),
+        rng.uniform(-OKLAB_B_MAX, OKLAB_B_MAX, batch),
+    )
+
+
+def _sample_lab_oklch(rng: np.random.Generator, batch: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    L = rng.uniform(0.0, 1.0, batch)
+    C = OKLCH_C_MAX * np.sqrt(rng.uniform(0.0, 1.0, batch))
+    h = rng.uniform(0.0, 2.0 * np.pi, batch)
+    return L, C * np.cos(h), C * np.sin(h)
+
+
+def _rejection_sample_lab_points(
+    n: int,
+    rng: np.random.Generator,
+    sample_lab: Callable[[np.random.Generator, int], tuple[np.ndarray, np.ndarray, np.ndarray]],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Rejection-sample n in-gamut Oklab-family points, returning positions and colors."""
+    pos_chunks: list[np.ndarray] = []
+    col_chunks: list[np.ndarray] = []
+    remaining = n
+    while remaining > 0:
+        batch = max(remaining * 8, 512)
+        L, a, b = sample_lab(rng, batch)
+        rgb_lin = oklab_to_linear_srgb(L, a, b)
+        idx = np.where(in_srgb_gamut(rgb_lin))[0][:remaining]
+        pos_chunks.append(np.stack([a[idx], b[idx], L[idx] - 0.5], axis=-1))
+        col_chunks.append(to_srgb_uint8(linear_srgb_to_srgb(rgb_lin[idx])))
+        remaining -= len(idx)
+    return np.concatenate(pos_chunks)[:n], np.concatenate(col_chunks)[:n]
 
 
 # ---------------------------------------------------------------------------
@@ -229,12 +259,11 @@ def hex_colors_to_space_points(
         positions: (N, 3) float array of 3D display coordinates.
         colors: (N, 3) uint8 sRGB display colors (the original hex values).
     """
-    rgb_01 = np.array(
-        [[int(h.lstrip("#")[0:2], 16), int(h.lstrip("#")[2:4], 16), int(h.lstrip("#")[4:6], 16)]
-         for h in hexes],
-        dtype=float,
-    ) / 255.0
-    colors = to_srgb_uint8(rgb_01)
+    rgb_uint8 = np.array(
+        [np.frombuffer(bytes.fromhex(h.lstrip("#")), dtype=np.uint8) for h in hexes]
+    )
+    rgb_01 = rgb_uint8.astype(float) / 255.0
+    colors = rgb_uint8
 
     match space:
         case "srgb":

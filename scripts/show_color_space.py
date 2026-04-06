@@ -20,23 +20,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import numpy as np
 
 from color_utilities.visualization import (
+    AXIS_LABELS,
+    SPACES,
     build_color_space_points,
     run_point_cloud_viewer,
     sample_color_space_points,
 )
-
-SPACES = ["srgb", "linear-srgb", "hsv", "oklab", "oklch"]
-
-# Axis labels per color space.
-# HSV uses cylindrical layout: x = S·cos(H), y = S·sin(H), z = V.
-# Oklch projects to (a, b, L) identically to Oklab.
-AXIS_LABELS = {
-    "srgb":        ("R", "G", "B"),
-    "linear-srgb": ("R", "G", "B"),
-    "hsv":         ("S cos H", "S sin H", "V"),
-    "oklab":       ("a", "b", "L"),
-    "oklch":       ("a", "b", "L"),
-}
 
 
 def parse_args() -> argparse.Namespace:

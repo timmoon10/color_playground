@@ -13,6 +13,16 @@ opinionated codebase — not a collection of one-offs.
 - For changes with significant architectural impact, describe the approach and
   get confirmation before proceeding.
 
+## Architecture
+
+`color_utilities/` is the shared library. Scripts in `scripts/` are thin
+CLIs over it — argument parsing and print statements only, no logic.
+
+- New color spaces go in `spaces.py`; new schemes go in `schemes.py`.
+- `visualization.py` owns the 3D viewer, coordinate conventions (`AXIS_LABELS`,
+  `SPACES`), and all position-generation helpers. Scripts import from it;
+  they do not redefine these constants locally.
+
 ## `.notes/`
 
 Scratch space for user-written task inputs. Excluded from Git.

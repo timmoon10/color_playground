@@ -1,5 +1,7 @@
 """Uniform color sampling for various color spaces."""
 
+from collections.abc import Callable
+
 import numpy as np
 
 from .spaces import (
@@ -54,10 +56,10 @@ def sample_colors(
             return to_srgb_uint8(hsv_to_srgb(h, s, v))
 
         case "oklab":
-            return _rejection_sample_oklab(n, rng)
+            return _rejection_sample_lab(n, rng, _sample_lab_oklab)
 
         case "oklch":
-            return _rejection_sample_oklch(n, rng)
+            return _rejection_sample_lab(n, rng, _sample_lab_oklch)
 
         case _:
             raise ValueError(
@@ -66,38 +68,33 @@ def sample_colors(
             )
 
 
-def _rejection_sample_oklab(n: int, rng: np.random.Generator) -> np.ndarray:
-    """Uniform sampling in the Oklab bounding box, rejecting out-of-gamut colors."""
+def _sample_lab_oklab(rng: np.random.Generator, batch: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    return (
+        rng.uniform(0.0, 1.0, batch),
+        rng.uniform(-OKLAB_A_MAX, OKLAB_A_MAX, batch),
+        rng.uniform(-OKLAB_B_MAX, OKLAB_B_MAX, batch),
+    )
+
+
+def _sample_lab_oklch(rng: np.random.Generator, batch: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Chroma uses C = C_max*sqrt(u) so the joint (C, h) distribution is uniform over the disc."""
+    L = rng.uniform(0.0, 1.0, batch)
+    C = OKLCH_C_MAX * np.sqrt(rng.uniform(0.0, 1.0, batch))
+    h = rng.uniform(0.0, 2.0 * np.pi, batch)
+    return L, C * np.cos(h), C * np.sin(h)
+
+
+def _rejection_sample_lab(
+    n: int,
+    rng: np.random.Generator,
+    sample_lab: Callable[[np.random.Generator, int], tuple[np.ndarray, np.ndarray, np.ndarray]],
+) -> np.ndarray:
+    """Rejection-sample n in-gamut Oklab-family colors, returning sRGB uint8."""
     collected: list[np.ndarray] = []
     remaining = n
     while remaining > 0:
         batch = max(remaining * 8, 512)
-        L = rng.uniform(0.0, 1.0, batch)
-        a = rng.uniform(-OKLAB_A_MAX, OKLAB_A_MAX, batch)
-        b = rng.uniform(-OKLAB_B_MAX, OKLAB_B_MAX, batch)
-        rgb_lin = oklab_to_linear_srgb(L, a, b)
-        valid = rgb_lin[in_srgb_gamut(rgb_lin)][:remaining]
-        if len(valid):
-            collected.append(to_srgb_uint8(linear_srgb_to_srgb(valid)))
-            remaining -= len(valid)
-    return np.concatenate(collected)[:n]
-
-
-def _rejection_sample_oklch(n: int, rng: np.random.Generator) -> np.ndarray:
-    """Uniform sampling over the Oklch cylinder, rejecting out-of-gamut colors.
-
-    Hue is sampled uniformly over [0, 2π). Chroma uses C = C_max*sqrt(u) so
-    that the joint (C, h) distribution is uniform over the disc.
-    """
-    collected: list[np.ndarray] = []
-    remaining = n
-    while remaining > 0:
-        batch = max(remaining * 8, 512)
-        L = rng.uniform(0.0, 1.0, batch)
-        C = OKLCH_C_MAX * np.sqrt(rng.uniform(0.0, 1.0, batch))
-        h_rad = rng.uniform(0.0, 2.0 * np.pi, batch)
-        a = C * np.cos(h_rad)
-        b = C * np.sin(h_rad)
+        L, a, b = sample_lab(rng, batch)
         rgb_lin = oklab_to_linear_srgb(L, a, b)
         valid = rgb_lin[in_srgb_gamut(rgb_lin)][:remaining]
         if len(valid):
